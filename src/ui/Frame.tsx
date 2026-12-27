@@ -1,33 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import * as E from '../sim/engine'
-import { assignmentOverdue, isTerminal, tierOf, TIER_LABEL, nextAction } from '../sim/derive'
+import { assignmentOverdue, isTerminal } from '../sim/derive'
 import { SEGMENTS, segById } from '../sim/geo'
 import { AGENCIES } from '../sim/seed'
-import type { AgencyId, Incident, Role, Tier } from '../sim/types'
-import { Age, Icon, Kbd, StateChip, TierGlyph, fmtAge, fmtTime , Spinner } from './bits'
+import type { AgencyId, Role } from '../sim/types'
+import { Icon, TierGlyph, fmtAge, fmtTime } from './bits'
 import { LAB, getUI, go, openIncident, setUI, useSim, useUI, type Module } from './store'
+import { queueOf } from './Desk'
 import { toggleTheme, useTheme, currentTheme } from './theme'
 import { Sun as PhSun, Moon as PhMoon } from './icons'
 
 export function TopBar() {
   const S = useSim()
   const U = useUI()
-  const feedAge = S.now - S.feedAt
-  const camsOk = S.cameras.filter(c => c.status === 'ok').length
   return (
     <header className="topbar">
-      <div className="brand"><span className="brand-mark" aria-hidden><i /><i /><i /><i /></span>LTOC <small>Lagos Traffic Ops</small></div>
-      <div className="tb-group">
-        <span className="clock num" aria-label="Simulated time, West Africa Time">{fmtTime(S.now)}</span>
-      </div>
-      <div className="tb-sep" />
-      <span className="sim-badge" title="All incidents, traffic readings, units and timings are simulated. Lagos geography is real.">SIMULATION</span>
-      <div className="tb-sep" />
-      <DataHealth />
+      <button className="brand" onClick={() => go('overview')} aria-label="LTOC, go to the desk">LTOC</button>
+      <Nav />
       <div className="spacer" />
       <SearchField />
-      <div className="spacer" />
+      <DataHealth />
+      <span className="sim-badge" title="All incidents, traffic readings, units and timings are simulated. Lagos geography is real.">Simulation</span>
+      <span className="clock num" aria-label="Simulated time, West Africa Time">{fmtTime(S.now)}</span>
       <ThemeToggle />
       <SeatMenu />
       {LAB && <div style={{ position: 'relative' }}>
@@ -52,8 +47,8 @@ function DataHealth() {
   const detail = `Traffic feed ${fmtAge(feedAge)} old · ${S.cameras.length - camsOff}/${S.cameras.length} cameras · server link ${S.degraded.link ? 'lost' : 'ok'}`
   return (
     <div className="health" role="status" aria-label="Data health" title={detail}>
-      {issues.length ? issues.map(t => <span key={t} className="stale"><span className="dot" style={{ background: 'var(--act)' }} />{t}</span>)
-        : <span><span className="dot" style={{ background: 'var(--ok)' }} />Data live</span>}
+      {issues.length ? issues.map(t => <span key={t} className="stale"><span className="dot" style={{ background: 'currentColor' }} />{t}</span>)
+        : <span><span className="dot" style={{ background: 'var(--text)' }} />Data live</span>}
     </div>
   )
 }
@@ -72,7 +67,7 @@ function SearchField() {
     <button className="search-field" onClick={() => open()} aria-label="Search incidents, units, roads and actions (⌘K)"
       onKeyDown={e => { if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); open(e.key) } }}>
       <Icon.search />
-      <span className="ph">Search incidents, units, roads</span>
+      <span className="ph">Search</span>
       <kbd>⌘K</kbd>
     </button>
   )
@@ -179,106 +174,28 @@ function ScenarioControl() {
   )
 }
 
-const NAV: { id: Module; label: string; icon: () => React.JSX.Element; key: string }[] = [
-  { id: 'overview', label: 'Overview', icon: Icon.overview, key: '1' },
-  { id: 'map', label: 'Live map', icon: Icon.map, key: '2' },
-  { id: 'incidents', label: 'Incidents', icon: Icon.incidents, key: '3' },
-  { id: 'response', label: 'Response', icon: Icon.response, key: '4' },
-  { id: 'analytics', label: 'Analytics', icon: Icon.analytics, key: '5' },
+const NAV: { id: Module; label: string; key: string }[] = [
+  { id: 'overview', label: 'Desk', key: '1' },
+  { id: 'incidents', label: 'Incidents', key: '2' },
+  { id: 'response', label: 'Response', key: '3' },
+  { id: 'analytics', label: 'Analytics', key: '4' },
 ]
-export function Nav() {
+/** Four words in the top bar. Only a unit that has gone quiet earns a count here; incidents that need you are on the desk. */
+function Nav() {
   const U = useUI()
   const S = useSim()
-  const cur = U.active ? undefined : U.module
-  // Attention, not inventory: only what needs the operator gets a count. Act now tints it; Watch stays neutral;
-  // ambient incidents and on-track units never badge, so a quiet shift keeps a quiet nav.
-  const att = useMemo(() => {
-    let act = 0, watch = 0, overdue = 0
-    for (const inc of Object.values(S.incidents)) {
-      const t = tierOf(inc, S).tier
-      if (t === 'act') act++; else if (t === 'watch') watch++
-      if (!isTerminal(inc)) overdue += inc.assignments.filter(a => !a.released && assignmentOverdue(a, S)).length
-    }
-    return { act, watch, overdue }
-  }, [S])
-  const badge: Partial<Record<Module, { n: number; tone: 'act' | 'watch'; label: string }>> = {
-    incidents: att.act + att.watch ? { n: att.act + att.watch, tone: att.act ? 'act' : 'watch', label: [att.act && `${att.act} act now`, att.watch && `${att.watch} to watch`].filter(Boolean).join(', ') } : undefined,
-    response: att.overdue ? { n: att.overdue, tone: 'act', label: `${att.overdue} unit${att.overdue > 1 ? 's' : ''} not acknowledged` } : undefined,
-  }
+  const cur = U.active ? (U.back ?? 'overview') : U.module
+  const overdue = Object.values(S.incidents).filter(i => !isTerminal(i)).reduce((n, i) => n + i.assignments.filter(a => !a.released && assignmentOverdue(a, S)).length, 0)
+  const items = LAB ? [...NAV, { id: 'flows' as Module, label: 'Flows', key: '6' }] : NAV
   return (
     <nav className="nav" aria-label="Modules">
-      {NAV.map(n => { const b = badge[n.id]; return (
-        <button key={n.id} aria-current={cur === n.id ? 'page' : undefined} onClick={() => go(n.id)} title={`${n.label} (${n.key})${b ? ` · ${b.label}` : ''}`} aria-label={b ? `${n.label}, ${b.label}` : undefined}>
-          <n.icon />{n.label}
-          {b && <span key={`${b.tone}-${b.n}`} className={`nav-badge ${b.tone}`} aria-hidden>{b.n}</span>}
-        </button>) })}
-      {LAB && <>
-        <div className="nav-label">Prototype</div>
-        <button aria-current={cur === 'flows' ? 'page' : undefined} onClick={() => go('flows')} title="Flows & states (6)"><Icon.flows />Flows & states</button>
-      </>}
+      {items.map(n => {
+        const b = n.id === 'response' && overdue ? overdue : 0
+        return <button key={n.id} aria-current={cur === n.id ? 'page' : undefined} onClick={() => go(n.id)} title={`${n.label} (${n.key})`} aria-label={b ? `${n.label}, ${b} unit${b > 1 ? 's' : ''} not acknowledged` : undefined}>
+          {n.label}{b > 0 && <span key={b} className="nav-badge" aria-hidden>{b}</span>}
+        </button>
+      })}
     </nav>
-  )
-}
-
-export function Rail() {
-  const S = useSim()
-  const U = useUI()
-  const groups = useMemo(() => {
-    const g: Record<Tier, { inc: Incident; reasons: string[] }[]> = { act: [], watch: [], ambient: [], none: [] }
-    for (const inc of Object.values(S.incidents)) {
-      const t = tierOf(inc, S)
-      if (t.tier === 'none') { if (inc.closedAt && S.now - inc.closedAt < 90000) g.none.push({ inc, reasons: [] }); continue }
-      g[t.tier].push({ inc, reasons: t.reasons })
-    }
-    for (const k of Object.keys(g) as Tier[]) g[k].sort((a, b) => b.inc.createdAt - a.inc.createdAt)
-    return g
-  }, [S])
-
-  // one short pulse when an incident enters Act now
-  const prevAct = useRef(new Set<string>())
-  useEffect(() => {
-    const now = new Set(groups.act.map(x => x.inc.id))
-    const fresh = [...now].filter(id => !prevAct.current.has(id))
-    if (fresh.length) setUI(u => ({ pulse: { ...u.pulse, ...Object.fromEntries(fresh.map(id => [id, Date.now()])) } }))
-    prevAct.current = now
-  }, [groups.act])
-
-  return (
-    <aside className="rail" aria-label="Incident rail">
-      <div className="rail-head"><span>Active incidents</span><span className="num">{groups.act.length + groups.watch.length + groups.ambient.length}</span></div>
-      {(['act', 'watch', 'ambient'] as Tier[]).map(t => (
-        <section key={t} aria-label={TIER_LABEL[t]}>
-          <div className="tier-head"><TierGlyph tier={t} />{TIER_LABEL[t]}<span className="count">{groups[t].length}</span></div>
-          {groups[t].length === 0 && t === 'act' && <div className="rail-empty">Nothing needs action now.</div>}
-          {groups[t].map(({ inc, reasons }) => <RailCard key={inc.id} inc={inc} tier={t} reasons={reasons} active={U.active === inc.id} pulse={!!U.pulse[inc.id] && Date.now() - U.pulse[inc.id] < 900} />)}
-        </section>
-      ))}
-      {groups.none.length > 0 && <section aria-label="Recently resolved">
-        <div className="tier-head"><TierGlyph tier="none" />Recently resolved<span className="count">{groups.none.length}</span></div>
-        {groups.none.map(({ inc }) => <RailCard key={inc.id} inc={inc} tier="none" reasons={[inc.state === 'Merged' ? `Merged into ${inc.mergedInto}` : inc.state === 'Dismissed' ? 'Dismissed' : 'Closed']} active={U.active === inc.id} pulse={false} />)}
-      </section>}
-    </aside>
-  )
-}
-
-function RailCard({ inc, tier, reasons, active, pulse }: { inc: Incident; tier: Tier; reasons: string[]; active: boolean; pulse: boolean }) {
-  const S = useSim()
-  const pend = S.pending.find(p => p.incidentId === inc.id)
-  const prefetch = () => { if (inc.cameraId && !getUI().cameraCache[inc.cameraId]) setTimeout(() => setUI(u => ({ cameraCache: { ...u.cameraCache, [inc.cameraId!]: E.getState().now } })), 420) }
-  return (
-    <button className={`card t-${tier} ${pulse ? 'pulse' : ''}`} aria-current={active} onClick={() => openIncident(inc.id)} onMouseEnter={prefetch} onFocus={prefetch} style={{ opacity: tier === 'none' ? 0.6 : 1 }}>
-      <div className="row1">
-        <motion.span layoutId={`id-${inc.id}`} className="num" transition={{ type: 'spring', damping: 25, stiffness: 300 }}>{inc.id}</motion.span>
-        <StateChip state={inc.state} />
-        <span className="spacer" />
-        <Age ms={S.now - inc.createdAt} />
-      </div>
-      <motion.div layoutId={`title-${inc.id}`} className="title" transition={{ type: 'spring', damping: 25, stiffness: 300 }}>{inc.title}</motion.div>
-      <div className="why">
-        {pend ? (pend.status === 'failed' ? <><Icon.alert /> <span className="stale">{pend.label} failed</span></> : <><Spinner style={{ color: 'var(--accent)', marginTop: 4 }} /> {pend.label}…</>)
-          : <span>{tier === 'act' || reasons[0]?.includes('Act now in') ? reasons[0] : !isTerminal(inc) ? nextAction(inc, S) : reasons[0]}</span>}
-      </div>
-    </button>
   )
 }
 
@@ -292,7 +209,7 @@ export function Palette() {
     const out: Item[] = []
     for (const i of Object.values(S.incidents)) out.push({ id: i.id, label: `${i.id} · ${i.title}`, type: 'Incident', hint: i.state, run: () => openIncident(i.id) })
     for (const u of Object.values(S.units)) out.push({ id: u.id, label: `${u.callsign} · ${u.agency} ${u.type}`, type: u.type === 'recovery' ? 'Recovery' : 'Unit', hint: u.state, run: () => { setUI({ module: 'response', active: undefined }) } })
-    for (const sg of SEGMENTS) out.push({ id: sg.id, label: sg.name, type: 'Road', run: () => { setUI({ module: 'map', active: undefined, inspectSeg: sg.id }) } })
+    for (const sg of SEGMENTS) out.push({ id: sg.id, label: sg.name, type: 'Road', run: () => { setUI({ module: 'overview', active: undefined, inspectSeg: sg.id }) } })
     for (const a of Object.keys(AGENCIES) as AgencyId[]) out.push({ id: a, label: AGENCIES[a].name, type: 'Agency', run: () => setUI({ module: 'response', active: undefined }) })
     for (const n of NAV) out.push({ id: 'go-' + n.id, label: `Go to ${n.label}`, type: 'Action', run: () => go(n.id) })
     if (LAB) out.push({ id: 'go-flows', label: 'Go to Flows & states', type: 'Action', run: () => go('flows') })
@@ -359,11 +276,11 @@ export function useGlobalKeys() {
       const typing = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT'
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setUI(u => ({ palette: !u.palette })); return }
       if (typing || e.metaKey || e.ctrlKey || e.altKey || getUI().palette) return
-      const m = ({ '1': 'overview', '2': 'map', '3': 'incidents', '4': 'response', '5': 'analytics', ...(LAB ? { '6': 'flows' } : {}) } as Record<string, Module>)[e.key]
+      const m = ({ '1': 'overview', '2': 'incidents', '3': 'response', '4': 'analytics', ...(LAB ? { '6': 'flows' } : {}) } as Record<string, Module>)[e.key]
       if (m) { go(m); return }
       if (e.key === 'j' || e.key === 'k') {
         const S = E.getState()
-        const list = Object.values(S.incidents).filter(i => tierOf(i, S).tier !== 'none').sort((a, b) => ({ act: 0, watch: 1, ambient: 2, none: 3 }[tierOf(a, S).tier] - { act: 0, watch: 1, ambient: 2, none: 3 }[tierOf(b, S).tier]) || b.createdAt - a.createdAt)
+        const list = queueOf(S).map(x => x.inc)
         const idx = list.findIndex(i => i.id === getUI().active)
         const next = list[Math.max(0, Math.min(list.length - 1, idx + (e.key === 'j' ? 1 : -1)))]
         if (next) openIncident(next.id)

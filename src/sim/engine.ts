@@ -221,6 +221,21 @@ export function dispatchUnit(incId: string, unitId: string) {
   })
 }
 
+/** Stand down a unit that never acknowledged and send another in its place. The silent unit is taken off the
+ *  roster rather than returned to it: nobody has heard from it, so LTOC must not offer it as available. */
+export function replaceUnit(incId: string, asId: string, nextId: string) {
+  const silent = S.incidents[incId]?.assignments.find(x => x.id === asId)
+  if (!silent || silent.released) return
+  command(`Replace ${silent.unitId}`, incId, () => {
+    const inc = S.incidents[incId], a = inc.assignments.find(x => x.id === asId)
+    if (!a || a.released || lastConf(a).state !== 'Dispatched') return // it answered while the command was in flight
+    inc.assignments = inc.assignments.map(x => x.id === asId ? { ...x, released: true } : x)
+    S.units = { ...S.units, [a.unitId]: { ...S.units[a.unitId], state: 'Unavailable', stateAt: S.now, stateChannel: 'console', incidentId: undefined } }
+    log(inc, 'assign', `${a.unitId} stood down: no acknowledgement. Marked unavailable until it is heard from.`, actorName(), 'console')
+    dispatchUnit(incId, nextId)
+  })
+}
+
 function confirmUnit(incId: string, asId: string, state: UnitState, channel: Channel, posNode?: string) {
   const inc = S.incidents[incId]
   const a = inc?.assignments.find(x => x.id === asId)

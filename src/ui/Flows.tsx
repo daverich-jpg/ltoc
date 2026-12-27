@@ -20,7 +20,7 @@ export function FlowsModule() {
   const states: [IncidentState, string][] = [['Reported', 'source + time'], ['Verifying', 'operator claims'], ['Confirmed', 'verification event'], ['Responding', 'dispatch sent'], ['On scene', 'unit confirms'], ['Clearing', 'radio confirm'], ['Road clear', 'radio confirm'], ['Closed', 'disposition']]
   const run = (st: E.Stage) => {
     const id = E.fastForwardTo(st)
-    setUI({ module: 'map', tabs: [], active: undefined, expanded: {} })
+    setUI({ module: 'overview', tabs: [], active: undefined, expanded: {} })
     if (id) setTimeout(() => openIncident(id), 0)
   }
   return (
@@ -97,7 +97,7 @@ export function FlowsModule() {
 
       <div className="grid2">
         <section className="panel"><div className="panel-h"><h2>Illusion budget</h2></div><div className="panel-b small">
-          <p style={{ marginBottom: 6 }}><b style={{ color: 'var(--ok-ink)' }}>Allowed for navigation</b></p>
+          <p style={{ marginBottom: 6 }}><b style={{ color: 'var(--text)' }}>Allowed for navigation</b></p>
           <ul style={{ margin: '0 0 10px', paddingLeft: 18 }}>
             <li>Rail card id and title morph into the workspace header (spring, damping 25, stiffness 300). Skipped when opened from the keyboard.</li>
             <li>Focus mode: unrelated map layers dim and desaturate in 220 ms.</li>

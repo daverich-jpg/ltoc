@@ -5,7 +5,7 @@
 import { useState } from 'react'
 import { Ambulance, ArrowsSplit, BellRinging, Broadcast, CaretDown, Car, ClipboardText, FireTruck, Flag, Lifebuoy, Lightning, Megaphone, NotePencil, Siren, Sparkle, Truck, WarningCircle } from './icons'
 import type { Incident, TimelineEvent, UnitType } from '../sim/types'
-import { assignmentOverdue, lastConf } from '../sim/derive'
+import { assignmentOverdue } from '../sim/derive'
 import { fmtTime } from './bits'
 import { useSim } from './store'
 

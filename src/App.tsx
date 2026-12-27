@@ -1,9 +1,10 @@
 import { useEffect } from 'react'
 import { LayoutGroup, MotionConfig } from 'framer-motion'
 import * as E from './sim/engine'
-import { Announcer, Nav, Palette, Rail, TopBar, useGlobalKeys } from './ui/Frame'
+import { Announcer, Palette, TopBar, useGlobalKeys } from './ui/Frame'
 import { Workspace } from './ui/Workspace'
-import { AnalyticsModule, IncidentsModule, LiveMapModule, Overview, ResponseModule } from './ui/Modules'
+import { AnalyticsModule, IncidentsModule, LiveMapModule, ResponseModule } from './ui/Modules'
+import { Desk } from './ui/Desk'
 import { FlowsModule } from './ui/Flows'
 import { LAB, useUI } from './ui/store'
 import { HandoverLayer } from './ui/Handover'
@@ -22,11 +23,10 @@ export default function App() {
       <LayoutGroup>
         <div className="app">
           <TopBar />
-          <Nav />
-          <Rail />
           <main className="main" id="main">
-            {ws || U.module === 'map' ? <LiveMapModule focusId={U.active} wsOpen={ws} /> : null}
-            {!ws && U.module === 'overview' && <Overview />}
+            {/* The map is the room: the desk and an open incident share one column beside it, so the map never moves. */}
+            {(ws || U.module === 'overview') && <div className="room"><LiveMapModule focusId={U.active} wsOpen={ws} /></div>}
+            {!ws && U.module === 'overview' && <Desk />}
             {!ws && U.module === 'incidents' && <IncidentsModule />}
             {!ws && U.module === 'response' && <ResponseModule />}
             {!ws && U.module === 'analytics' && <AnalyticsModule />}

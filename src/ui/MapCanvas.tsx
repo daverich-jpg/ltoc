@@ -3,7 +3,7 @@ import { MAP_H, MAP_W, NODES, SEGMENTS, WATER, nodeXY, segPath, segPoint, segPoi
 import { Basemap } from './Basemap'
 import { isOpen, readingFor, segmentStatus, tierOf, lastConf, type Cond } from '../sim/derive'
 import { getUI, openIncident, setUI, useSim, useUI } from './store'
-import { Ambulance, Car, Circle, Diamond, FireTruck, Lifebuoy, Siren, Triangle, Truck, VideoCamera, VideoCameraSlash } from './icons'
+import { Ambulance, Car, Circle, FireTruck, Lifebuoy, Siren, Triangle, Truck, VideoCamera, VideoCameraSlash } from './icons'
 import type { UnitType } from '../sim/types'
 
 const UNIT_ICON: Record<UnitType, typeof Car> = { patrol: Car, rescue: Lifebuoy, ambulance: Ambulance, fire: FireTruck, police: Siren, recovery: Truck }
@@ -47,7 +47,7 @@ export function MapCanvas({ focusId, wsOpen, hotspots }: { focusId?: string; wsO
     const bx = 0, by = 40, bw = MAP_W, bh = MAP_H - 80
     const w = Math.max(bw * 1.12, bh * 1.08 * size.w / size.h)
     const h = w * size.h / size.w
-    const view = { x: bx + bw / 2 - w / 2 - w * 0.06, y: by + bh / 2 - h / 2, w }
+    const view = { x: bx + bw / 2 - w / 2, y: by + bh / 2 - h / 2, w }
     if (hotspots) setLocal(view); else setUI({ view })
   }, [size.w, size.h])
 
@@ -56,10 +56,8 @@ export function MapCanvas({ focusId, wsOpen, hotspots }: { focusId?: string; wsO
   useEffect(() => {
     if (!focus) return
     const [ix, iy] = segPoint(focus.segId, focus.t)
-    const panelPx = wsOpen ? Math.min(760, size.w * 0.62) : 0
-    const visible = Math.max(0.3, (size.w - panelPx) / size.w)
-    const w = 380 / visible
-    const target = { x: ix - w * visible / 2, y: iy - (w * size.h / size.w) / 2, w }
+    const w = 420
+    const target = { x: ix - w / 2, y: iy - (w * size.h / size.w) / 2, w }
     const from = getUI().view
     cancelAnimationFrame(anim.current)
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -163,15 +161,15 @@ export function MapCanvas({ focusId, wsOpen, hotspots }: { focusId?: string; wsO
 
         {hotspots && <g>{SEGMENTS.map(sg => {
           const n = hotspots[sg.id] ?? 0; if (!n) return null
-          return <path key={sg.id} d={segPath(sg.id)} fill="none" strokeLinejoin="round" stroke="var(--act)" strokeOpacity={0.25 + Math.min(0.7, n / 12)} strokeWidth={3 + n * 1.3} strokeLinecap="round" />
+          return <path key={sg.id} d={segPath(sg.id)} fill="none" strokeLinejoin="round" stroke="var(--t-stand)" strokeOpacity={0.2 + Math.min(0.7, n / 12)} strokeWidth={3 + n * 1.3} strokeLinecap="round" />
         })}</g>}
 
         {/* closures */}
         {L.closures && SEGMENTS.filter(sg => segmentStatus(sg.id, S).closed).map(sg => {
           const [mx, my] = segPoint(sg.id, 0.5)
           return <g key={sg.id} opacity={dimSeg(sg.id)}>
-            <path d={segPath(sg.id)} fill="none" strokeLinejoin="round" stroke="var(--act)" strokeWidth={2} strokeDasharray="1 5" strokeLinecap="round" />
-            <g transform={`translate(${mx} ${my})`}><rect x={-14} y={-7} width={28} height={14} rx={3} fill="var(--act)" /><text x={0} y={3.5} textAnchor="middle" fontSize={8.5} fontWeight={700} fill="var(--on-solid)" fontFamily="var(--mono)">CLOSED</text></g>
+            <path d={segPath(sg.id)} fill="none" strokeLinejoin="round" stroke="var(--bg)" strokeWidth={3} strokeDasharray="1 5" strokeLinecap="round" />
+            <g transform={`translate(${mx} ${my}) scale(${Math.min(1, v.w / 700)})`}><rect x={-19} y={-7} width={38} height={14} rx={3} fill="var(--text)" /><text x={0} y={3.5} textAnchor="middle" fontSize={8.5} fontWeight={700} fill="var(--bg)" fontFamily="var(--mono)">CLOSED</text></g>
           </g>
         })}
 
@@ -212,7 +210,7 @@ export function MapCanvas({ focusId, wsOpen, hotspots }: { focusId?: string; wsO
           const rel = !related || focus?.cameraId === c.id
           return <g key={c.id} transform={`translate(${x + 8 * k} ${y + 6 * k}) scale(${k})`} opacity={rel ? 0.9 : 0.25}>
             <circle r={6} fill="var(--surface)" stroke="var(--line)" strokeWidth={0.8} />
-            {c.status === 'ok' ? <VideoCamera x={-4} y={-4} size={8} style={{ color: 'var(--text-2)' }} /> : <VideoCameraSlash x={-4} y={-4} size={8} style={{ color: 'var(--act)' }} />}
+            {c.status === 'ok' ? <VideoCamera x={-4} y={-4} size={8} style={{ color: 'var(--text-2)' }} /> : <VideoCameraSlash x={-4} y={-4} size={8} style={{ color: 'var(--text-3)' }} />}
             <title>{`${c.id} · ${c.name} · ${c.status} · location assumed`}</title>
           </g>
         })}
@@ -253,15 +251,15 @@ function IncidentMarker({ inc, k, focused, dim, onClick }: { inc: Incident; k: n
   const s = (focused ? 1.5 : 1) * k
   const unverified = inc.verif !== 'Verified'
   return (
-    <g transform={`translate(${x} ${y}) scale(${s})`} opacity={dim ? 0.3 : 1} style={{ cursor: 'pointer' }} onClick={onClick}>
+    <g transform={`translate(${x} ${y}) scale(${s})`} opacity={dim && tier !== 'act' ? 0.3 : 1} style={{ cursor: 'pointer' }} onClick={onClick}>
       {focused && <circle r={16} fill="none" stroke="var(--accent)" strokeWidth={1.2} strokeDasharray="3 3" />}
       <circle r={13} fill="transparent" />
       {/* Phosphor tier glyph on a surface disc; a dashed ring marks "not yet verified" */}
-      <circle r={10.5} fill="var(--surface)" stroke={unverified ? (tier === 'act' ? 'var(--act)' : 'var(--watch)') : 'var(--line)'} strokeWidth={unverified ? 1.4 : 0.8} strokeDasharray={unverified ? '3 2' : undefined} />
-      {tier === 'act' && <Triangle x={-7.5} y={-8.5} size={15} weight="fill" style={{ color: 'var(--act)' }} />}
-      {tier === 'watch' && <Diamond x={-8} y={-8} size={16} weight="duotone" style={{ color: 'var(--watch)' }} />}
-      {tier === 'ambient' && <Circle x={-6} y={-6} size={12} style={{ color: 'var(--ambient)' }} />}
-      {(focused || tier === 'act') && <text x={12} y={4} className="map-label inc" style={{ strokeWidth: 3, fontSize: focused ? 8.5 : 11 }}>{inc.id}{unverified ? ' · unverified' : ''}</text>}
+      <circle r={tier === 'act' ? 12 : 10.5} fill={tier === 'act' ? 'var(--act)' : 'var(--surface)'} stroke={tier === 'act' ? 'var(--act-line)' : tier === 'ambient' && !unverified ? 'var(--text-3)' : 'var(--text)'} strokeWidth={1.4} strokeDasharray={unverified ? '3 2' : undefined} />
+      {tier === 'act' && <Triangle x={-7} y={-8} size={14} weight="fill" style={{ color: 'var(--on-act)' }} />}
+      {tier === 'watch' && <path d="M0 -5.5 5.5 0 0 5.5 -5.5 0Z" fill="var(--text)" />}
+      {tier === 'ambient' && <Circle x={-6} y={-6} size={12} style={{ color: 'var(--text-3)' }} />}
+      {(focused || tier === 'act') && <text x={16} y={4} className="map-label inc" style={{ strokeWidth: 3, fontSize: focused ? 8.5 : 11 }}>{inc.id}{unverified ? ' · unverified' : ''}</text>}
       <title>{`${inc.id} · ${inc.title} · ${inc.state}`}</title>
     </g>
   )

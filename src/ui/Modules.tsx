@@ -1,70 +1,14 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import * as E from '../sim/engine'
-import { CORRIDOR_SEGS, isOpen, isTerminal, lastConf, metricsOf, nextAction, readingFor, segmentStatus, tierOf, TIER_LABEL, assignmentOverdue, type Cond } from '../sim/derive'
-import { CORRIDORS, GEO_AS_OF, GEO_SOURCE, nodeById, segById, ROADS_DATE } from '../sim/geo'
+import { isOpen, isTerminal, metricsOf, readingFor, segmentStatus, tierOf, TIER_LABEL, assignmentOverdue, type Cond } from '../sim/derive'
+import { GEO_AS_OF, segById, ROADS_DATE } from '../sim/geo'
 import { AGENCIES } from '../sim/seed'
-import type { AgencyId, Incident, Tier } from '../sim/types'
-import { Age, Assumed, Icon, Sim, StateChip, TierGlyph, fmtAge, fmtDur, fmtTime } from './bits'
+import type { AgencyId, Tier } from '../sim/types'
+import { Age, Assumed, Icon, StateChip, TierGlyph, fmtAge, fmtDur } from './bits'
 import { COND_LEGEND, MapCanvas } from './MapCanvas'
 import { ATTRIBUTION } from './Basemap'
-import { ShiftLine } from './Handover'
-import { Car, VideoCamera } from './icons'
+import { word } from './Desk'
 import { go, openIncident, setUI, useSim, useUI } from './store'
-
-const COND_RANK: Record<Cond, number> = { Free: 0, Slow: 1, Heavy: 2, Standstill: 3 }
-
-// ================= Overview =================
-export function Overview() {
-  const S = useSim()
-  const open = Object.values(S.incidents).filter(isOpen)
-  const tiers = open.map(i => ({ inc: i, t: tierOf(i, S) }))
-  const count = (t: Tier) => tiers.filter(x => x.t.tier === t).length
-  const act = tiers.filter(x => x.t.tier === 'act').sort((a, b) => a.inc.createdAt - b.inc.createdAt)
-  const feedAge = S.now - S.feedAt
-  const corridors = CORRIDORS.map(c => {
-    const segs = CORRIDOR_SEGS(c)
-    const worst = segs.map(s => ({ s, r: readingFor(s.id, S) })).sort((a, b) => COND_RANK[b.r.cond] - COND_RANK[a.r.cond] || a.r.speed - b.r.speed)[0]
-    const incs = open.filter(i => segs.some(s => s.id === i.segId))
-    const closed = segs.some(s => segmentStatus(s.id, S).closed)
-    return { c, worst, incs, closed, critical: segs.some(s => s.critical) }
-  }).sort((a, b) => Number(b.closed) - Number(a.closed) || b.incs.length - a.incs.length || COND_RANK[b.worst.r.cond] - COND_RANK[a.worst.r.cond]).filter((c, i) => i < 6 || c.incs.length || c.closed)
-  const busyUnits = Object.values(S.units).filter(u => u.state !== 'Available' && u.state !== 'Unavailable').length
-  return (
-    <div className="page">
-      <div className="page-head"><div><h1>Overview</h1></div></div>
-      <div className="strip" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }} role="list" aria-label="Citywide status">
-        <div className="panel stat" role="listitem"><div className="k"><TierGlyph tier="act" /> Act now</div><div className="v" style={{ color: count('act') ? 'var(--act)' : undefined }}>{count('act')}</div>{count('act') > 3 && <div className="s stale">Over the alert budget of 3</div>}</div>
-        <div className="panel stat" role="listitem"><div className="k"><TierGlyph tier="watch" /> Watch</div><div className="v">{count('watch')}</div></div>
-        <div className="panel stat" role="listitem"><div className="k"><span className="sq" style={{ color: 'var(--accent)' }} aria-hidden />Units committed</div><div className="v">{busyUnits}<span className="unit">of {Object.keys(S.units).length}</span></div></div>
-      </div>
-
-      <ShiftLine />
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, alignItems: 'start' }}>
-          <section className="panel" aria-label="Attention queue">
-            <div className="panel-h"><TierGlyph tier="act" /><h2>Needs action</h2></div>
-            <div className="panel-b" style={{ padding: 0 }}>
-              {act.length === 0 ? <p className="muted" style={{ padding: 16 }}>Nothing needs action.</p>
-                : <table className="t"><tbody>{act.map(({ inc, t }) => (
-                  <tr key={inc.id} className="click" onClick={() => openIncident(inc.id)}>
-                    <td style={{ width: 84 }}><span className="num">{inc.id}</span><br /><Age ms={S.now - inc.createdAt} /></td>
-                    <td><b>{inc.title}</b><div className="small" style={{ color: 'var(--act-ink)' }}>{t.reasons[0]}</div></td>
-                    <td style={{ width: 120 }}><StateChip state={inc.state} /></td>
-                  </tr>))}</tbody></table>}
-            </div>
-          </section>
-          <section className="panel" aria-label="Corridor status">
-            <div className="panel-h" style={{ paddingLeft: 16 }}><h2>Corridors</h2></div>
-            <table className="t"><tbody>{corridors.map(c => (
-              <tr key={c.c}>
-                <td style={{ paddingLeft: 16 }}>{c.c}</td>
-                <td style={{ width: 120 }}><CondBadge cond={c.worst.r.cond} stale={feedAge > 180000} /></td>
-                <td style={{ width: 90 }} className="small">{c.closed ? <span className="chip act">Closed</span> : c.incs.length ? <span className="chip outline">{c.incs.length} incident{c.incs.length > 1 ? 's' : ''}</span> : null}</td>
-              </tr>))}</tbody></table>
-          </section>
-      </div>
-    </div>
-  )
-}
 
 export function CondBadge({ cond, stale }: { cond: Cond; stale?: boolean }) {
   const st = COND_LEGEND[cond]
@@ -78,7 +22,7 @@ export function CondBadge({ cond, stale }: { cond: Cond; stale?: boolean }) {
 export function LiveMapModule({ focusId, wsOpen }: { focusId?: string; wsOpen?: boolean }) {
   const S = useSim()
   const U = useUI()
-  const [layersOpen, setLayersOpen] = useState(!wsOpen)
+  const [layersOpen, setLayersOpen] = useState(false)
   useEffect(() => { if (wsOpen) setLayersOpen(false) }, [wsOpen])
   const feedAge = S.now - S.feedAt
   return (
@@ -93,15 +37,12 @@ export function LiveMapModule({ focusId, wsOpen }: { focusId?: string; wsOpen?: 
               {(['map', 'satellite', 'schematic'] as const).map(b => <button key={b} aria-pressed={U.basemap === b} onClick={() => setUI({ basemap: b })}>{b[0].toUpperCase() + b.slice(1)}</button>)}
             </div>
             {(Object.keys(U.layers) as (keyof typeof U.layers)[]).map(k => <label key={k}><input type="checkbox" checked={U.layers[k]} onChange={e => setUI(u => ({ layers: { ...u.layers, [k]: e.target.checked } }))} />{k[0].toUpperCase() + k.slice(1)}</label>)}
-            <div className="legend">
-              {(Object.keys(COND_LEGEND) as Cond[]).map(c => <Fragment key={c}><svg width="26" height="8"><line x1="2" y1="4" x2="24" y2="4" stroke={COND_LEGEND[c].c} strokeWidth={COND_LEGEND[c].w} strokeDasharray={COND_LEGEND[c].dash} strokeLinecap="round" /></svg><span>{c}</span></Fragment>)}
-              <span className="legend-glyph"><TierGlyph tier="act" size={13} /></span><span>Act now</span>
-            </div>
           </>}
         </div>
       </div>
-      {U.inspectSeg && !wsOpen && <SegmentInspector segId={U.inspectSeg} />}
-      <div className="map-foot" style={wsOpen ? { right: 'calc(min(780px, 62%) + 14px)' } : undefined}>
+      {U.inspectSeg && <SegmentInspector segId={U.inspectSeg} />}
+      <div className="map-foot" >
+        <span className="map-key">{(Object.keys(COND_LEGEND) as Cond[]).map(c => <CondBadge key={c} cond={c} />)}</span>
         <span title={`Road names verified ${GEO_AS_OF}. Road geometry from OpenStreetMap (${ROADS_DATE}). Traffic is simulated.`}>{U.basemap === 'schematic' ? 'Schematic map' : ATTRIBUTION[U.basemap]} · units at last confirmed position</span>
       </div>
     </>
@@ -118,8 +59,6 @@ function SegmentInspector({ segId }: { segId: string }) {
   const sg = segById[segId]
   const r = readingFor(segId, S)
   const st = segmentStatus(segId, S)
-  const hist = S.history.filter(h => h.segId === segId).length
-  const cams = S.cameras.filter(c => c.segId === segId)
   return (
     <div className="panel inspector" role="dialog" aria-label={`Segment ${sg.name}`}>
       <div className="panel-h"><h3 style={{ flex: 1 }}>{sg.name}</h3><button className="btn ghost sm" onClick={() => setUI({ inspectSeg: undefined })} aria-label="Close inspector"><Icon.x /></button></div>
@@ -141,13 +80,15 @@ export function IncidentsModule() {
   const [state, setState] = useState<'open' | 'all' | 'resolved'>('open')
   const [tier, setTier] = useState<Tier | 'any'>('any')
   const [q, setQ] = useState('')
+  const rank: Record<Tier, number> = { act: 0, watch: 1, ambient: 2, none: 3 }
   const rows = Object.values(S.incidents).filter(i => state === 'all' || (state === 'open' ? isOpen(i) : isTerminal(i)))
     .filter(i => tier === 'any' || tierOf(i, S).tier === tier)
     .filter(i => !q || (i.id + i.title + segById[i.segId].name + i.leadAgency + i.sources.map(s => s.type).join()).toLowerCase().includes(q.toLowerCase()))
-    .sort((a, b) => b.createdAt - a.createdAt)
+    .sort((a, b) => rank[tierOf(a, S).tier] - rank[tierOf(b, S).tier] || b.createdAt - a.createdAt)
+  const open = Object.values(S.incidents).filter(isOpen), act = open.filter(i => tierOf(i, S).tier === 'act').length
   return (
     <div className="page">
-      <div className="page-head"><div><h1>Incidents</h1></div></div>
+      <div className="page-head"><div><h1 className="statement">{word(open.length)} incident{open.length === 1 ? '' : 's'} open. <span>{act ? `${word(act)} need${act === 1 ? 's' : ''} you.` : 'None need you.'}</span></h1></div></div>
       <div className="tabs" style={{ alignItems: 'center' }}>
         {(['open', 'resolved', 'all'] as const).map(s => <button key={s} aria-pressed={state === s} onClick={() => setState(s)}>{s[0].toUpperCase() + s.slice(1)}</button>)}
         <span className="gap" />
@@ -176,9 +117,11 @@ export function ResponseModule() {
   const S = useSim()
   const [tab, setTab] = useState<'units' | 'recovery' | 'playbooks' | 'messages' | 'seats'>('units')
   const units = Object.values(S.units)
+  const free = units.filter(u => u.state === 'Available').length
+  const silent = Object.values(S.incidents).filter(isOpen).flatMap(i => i.assignments.filter(a => !a.released && assignmentOverdue(a, S)))
   return (
     <div className="page">
-      <div className="page-head"><div><h1>Response</h1></div></div>
+      <div className="page-head"><div><h1 className="statement">{free} of {units.length} units are free. <span>{silent.length ? `${silent.map(a => a.unitId).join(', ')} ${silent.length > 1 ? 'have' : 'has'} not answered.` : 'Every unit sent has answered or still has time to.'}</span></h1></div></div>
       <div className="tabs" role="group" aria-label="Response views">{(['units', 'recovery', 'playbooks', 'messages', 'seats'] as const).map(t => <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>{({ units: 'Unit board', recovery: 'Recovery assets', playbooks: 'Playbooks', messages: 'Public messages', seats: 'Agency seats' })[t]}</button>)}</div>
       {(tab === 'units' || tab === 'recovery') && <div className="panel">
                 <table className="t">
@@ -230,7 +173,7 @@ export function AnalyticsModule() {
   const metrics = [['Time to verify', 'verify'], ['Time to acknowledge', 'assign'], ['Time to arrive', 'arrive'], ['Time to clear', 'clear']] as const
   return (
     <div className="page">
-      <div className="page-head"><div><h1>Analytics</h1><p>Last 14 days</p></div></div>
+      <div className="page-head"><div><h1 className="statement">Half of crashes clear within {fmtDur(stat('clear').med)}. <span>{segById[top[0][0]].name.replace(/ \(.*/, '')} has the most crashes.</span></h1><p>Last 14 days, simulated</p></div></div>
       <div className="strip" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
         {metrics.map(([label, k]) => { const s = stat(k); const max = s.v[s.v.length - 1] || 1; return (
           <div key={k} className="panel stat"><div className="k"><span className="sq" aria-hidden />{label}</div><div className="v">{fmtDur(s.med)}</div><div className="s">median · slowest 10% {fmtDur(s.p90)}</div>
@@ -239,7 +182,7 @@ export function AnalyticsModule() {
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr', gap: 12 }}>
         <div className="panel" style={{ position: 'relative', height: 520, overflow: 'hidden' }}><MapCanvas hotspots={hot} /><div className="map-foot"><span>Crashes per road segment</span><MapCredit /></div></div>
-        <div className="panel"><div className="panel-h"><h2>Top segments</h2></div><table className="t"><tbody>{top.map(([id, n]) => <tr key={id}><td>{segById[id].name}<div className="bar" style={{ marginTop: 4 }}><i style={{ width: `${n / top[0][1] * 100}%`, background: 'var(--act)' }} /></div></td><td className="num" style={{ width: 40 }}>{n}</td></tr>)}</tbody></table>
+        <div className="panel"><div className="panel-h"><h2>Top segments</h2></div><table className="t"><tbody>{top.map(([id, n]) => <tr key={id}><td>{segById[id].name}<div className="bar" style={{ marginTop: 4 }}><i style={{ width: `${n / top[0][1] * 100}%`, background: 'var(--text)' }} /></div></td><td className="num" style={{ width: 40 }}>{n}</td></tr>)}</tbody></table>
 </div>
       </div>
     </div>

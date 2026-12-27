@@ -1,6 +1,6 @@
 import type React from 'react'
 import type { ReactNode } from 'react'
-import { Circle, CircleNotch, Diamond, Triangle, ArrowCounterClockwise, Buildings, CaretRight, Car, ChartBar, ChartLine, Check, FlowArrow, Link, MagnifyingGlass, MapTrifold, Pause, Phone, Play, SquaresFour, User, UsersThree, VideoCamera, Warning, WarningCircle, WifiHigh, X } from './icons'
+import { Circle, CircleNotch, ArrowCounterClockwise, Buildings, CaretRight, Car, ChartBar, ChartLine, Check, FlowArrow, Link, MagnifyingGlass, MapTrifold, Pause, Phone, Play, SquaresFour, User, UsersThree, VideoCamera, Warning, WarningCircle, WifiHigh, X } from './icons'
 import type { IncidentState, SourceType, Tier, Channel } from '../sim/types'
 
 export const WAT = 3600000
@@ -16,16 +16,17 @@ export const fmtDur = (sec?: number) => sec == null ? '—' : sec < 60 ? `${Math
 
 /** Tier is carried by shape + text + position, not colour alone (PRD principle 6). */
 export function TierGlyph({ tier, size = 12 }: { tier: Tier; size?: number }) {
-  if (tier === 'act') return <Triangle className="glyph" size={size} weight="fill" style={{ color: 'var(--act)' }} />
-  if (tier === 'watch') return <Diamond className="glyph" size={size} weight="duotone" style={{ color: 'var(--watch)' }} />
-  if (tier === 'ambient') return <Circle className="glyph" size={size} style={{ color: 'var(--ambient)' }} />
+  // yellow alone is too faint on white, so the triangle always carries an ink outline
+  if (tier === 'act') return <svg className="glyph" width={size} height={size} viewBox="0 0 16 16" aria-hidden><path d="M8 2 14.6 14H1.4Z" fill="var(--act)" stroke="var(--act-line)" strokeWidth="1.6" strokeLinejoin="round" /></svg>
+  if (tier === 'watch') return <svg className="glyph" width={size} height={size} viewBox="0 0 16 16" aria-hidden><path d="M8 1.5 14.5 8 8 14.5 1.5 8Z" fill="var(--text)" /></svg>
+  if (tier === 'ambient') return <Circle className="glyph" size={size} style={{ color: 'var(--text-3)' }} />
   return <Check className="glyph" size={size} style={{ color: 'var(--text-3)' }} />
 }
 
 /** Loading indicator: Phosphor's circle-notch, spun by CSS. */
 export const Spinner = ({ size = 13, style }: { size?: number; style?: React.CSSProperties }) => <CircleNotch className="spinner" size={size} style={style} />
 
-const STATE_CLASS: Partial<Record<IncidentState, string>> = { Reported: 'act', Verifying: 'watch', 'Road clear': 'ok', Closed: '', Dismissed: '', Merged: '' }
+const STATE_CLASS: Partial<Record<IncidentState, string>> = { Reported: 'open', Verifying: 'open', 'Road clear': 'ok', Closed: '', Dismissed: '', Merged: '' }
 export function StateChip({ state }: { state: IncidentState }) {
   return <span className={`chip state ${STATE_CLASS[state] ?? 'outline'}`}>{state}</span>
 }
