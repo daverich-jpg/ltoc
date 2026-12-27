@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import * as E from '../sim/engine'
-import { assignmentOverdue, impactOf, isTerminal, lastConf, metricsOf, nextAction, severitySuggestion, tierOf, TIER_LABEL } from '../sim/derive'
-import { GEO_AS_OF, haversine, nodeById, segById, route } from '../sim/geo'
+import { assignmentOverdue, impactOf, isTerminal, lastConf, metricsOf, severitySuggestion, tierOf } from '../sim/derive'
+import { haversine, segById, route } from '../sim/geo'
 import { AGENCIES } from '../sim/seed'
-import { LIFECYCLE, UNIT_FLOW, type AgencyId, type Incident, type Severity, type Unit, type UnitType } from '../sim/types'
-import { Age, Assumed, Icon, Kbd, Sim, SourceIcon, StateChip, TierGlyph, fmtAge, fmtDur, fmtTime , Spinner } from './bits'
+import { UNIT_FLOW, type AgencyId, type Incident, type Severity, type Unit, type UnitType } from '../sim/types'
+import { Age, Icon, Kbd, SourceIcon, TierGlyph, fmtAge, fmtDur, fmtTime, Spinner } from './bits'
 import { closeIncident, getUI, openIncident, setUI, useSim, useUI } from './store'
 import type { State } from '../sim/engine'
 import { draftMessage, readReports } from '../ai/client'
 import { TimelineTrack } from './Timeline'
+import { queueOf } from './Desk'
 import { Broadcast, Clock, NotePencil, PencilSimple, ShieldCheck, Sparkle, Truck, User, WarningCircle } from './icons'
 import type { AIResult, MessageDraft, MessageFacts, ReportRead } from '../ai/types'
 
@@ -39,7 +40,30 @@ function doneFor(id: Sec, inc: Incident): boolean {
     default: return false
   }
 }
-const STEP_NO: Partial<Record<Sec, number>> = { verify: 1, assess: 2, response: 3, clear: 4, close: 5 }
+const STEPS: { id: Sec; label: string }[] = [
+  { id: 'verify', label: 'Verify' }, { id: 'assess', label: 'Assess' }, { id: 'response', label: 'Respond' }, { id: 'clear', label: 'Clear' }, { id: 'close', label: 'Close' },
+]
+
+/** The one thing the operator has to answer right now, as a question. Derived from confirmed state only. */
+export function questionFor(inc: Incident, lead: Sec, S: State): string {
+  const active = inc.assignments.filter(a => !a.released)
+  switch (lead) {
+    case 'verify': return 'Is it real?'
+    case 'assess': return 'How bad is it?'
+    case 'response': {
+      const quiet = active.find(a => assignmentOverdue(a, S))
+      if (quiet) return `Why is ${quiet.unitId} silent?`
+      if (!active.length) return 'Who goes?'
+      if (inc.lanesBlocked && !active.some(a => S.units[a.unitId]?.type === 'recovery')) return 'Who clears the road?'
+      return 'Are they there yet?'
+    }
+    case 'clear':
+      if (inc.state === 'Road clear') return inc.diversion?.status === 'active' || inc.messages.some(m => m.status === 'published') ? 'Can traffic go back to normal?' : 'Who cleared it?'
+      return inc.state === 'Clearing' ? 'Are all lanes open?' : 'Has recovery started?'
+    case 'close': return inc.state === 'Closed' ? 'Closed.' : 'Where did the vehicle go?'
+    default: return inc.state === 'Merged' ? `Merged into ${inc.mergedInto}.` : inc.state === 'Dismissed' ? 'Not real. Dismissed.' : ''
+  }
+}
 
 function usePend(incId: string, prefix: string) {
   const S = useSim()
@@ -67,35 +91,33 @@ function Pendings({ inc, prefixes }: { inc: Incident; prefixes: string[] }) {
 function Section({ id, inc, title, summary, lead, children }: { id: Sec; inc: Incident; title: string; summary: ReactNode; lead: boolean; children: ReactNode }) {
   const U = useUI()
   const reduce = useReducedMotion()
-  const user = U.expanded[inc.id]?.[id]
-  const open = user ?? lead
+  // The current step is always open; its question is the heading. Every other step stays out of the way until asked for.
+  const open = lead || !!U.expanded[inc.id]?.[id]
   const done = doneFor(id, inc)
   const ref = useRef<HTMLElement>(null)
   const first = useRef(true)
-  // When this becomes the next step, bring it to the top of the workspace once the previous step has folded away.
+  // When the question changes, start reading from the top again.
   useEffect(() => {
     if (first.current) { first.current = false; return }
     if (!lead) return
     const instant = reduce || getUI().lastInput === 'keyboard'
-    const t = setTimeout(() => ref.current?.scrollIntoView({ block: 'start', behavior: instant ? 'auto' : 'smooth' }), instant ? 0 : 170)
-    return () => clearTimeout(t)
+    ref.current?.closest('.ws-body')?.scrollTo({ top: 0, behavior: instant ? 'auto' : 'smooth' })
   }, [lead])
   const toggle = () => setUI(u => ({ expanded: { ...u.expanded, [inc.id]: { ...u.expanded[inc.id], [id]: !open } } }))
   const instant = reduce || U.lastInput === 'keyboard'
-  const step = STEP_NO[id]
+  // a step that is neither current, finished nor opened lives only in the step line above
+  if (!open && !done && id !== 'timeline') return null
   return (
-    <section ref={ref} className={`sec ${lead ? 'lead' : ''} ${done && !lead ? 'done' : ''}`} aria-labelledby={`h-${inc.id}-${id}`} aria-current={lead ? 'step' : undefined}>
-      <button className="sec-h" onClick={toggle} aria-expanded={open}>
-        <span className={`chev ${open ? 'open' : ''}`}><Icon.chev /></span>
-        {step && <span className={`stepno ${done ? 'is-done' : lead ? 'is-now' : ''}`} aria-hidden>{done ? <Icon.check /> : step}</span>}
+    <section ref={ref} id={`sec-${id}`} className={`sec ${lead ? 'lead' : ''} ${done && !lead ? 'done' : ''}`} aria-labelledby={`h-${inc.id}-${id}`} aria-current={lead ? 'step' : undefined}>
+      {lead ? <h2 id={`h-${inc.id}-${id}`} className="sr-only">{title}</h2> : <button className="sec-h" onClick={toggle} aria-expanded={open}>
+        <span className="sec-ic" aria-hidden>{done && <Icon.check />}</span>
         <h2 id={`h-${inc.id}-${id}`}>{title}</h2>
-        {lead && <span className="lead-tag">Now</span>}
-        {done && !lead && <span className="sr-only">Done.</span>}
-        {!open && <span className="sum">{summary}</span>}
-        {open && <span className="spacer" />}
-      </button>
+        {done && <span className="sr-only">Done.</span>}
+        <span className="sum">{!open && summary}</span>
+        <span className={`chev ${open ? 'open' : ''}`}><Icon.chev /></span>
+      </button>}
       <AnimatePresence initial={false}>
-        {open && <motion.div key="b" style={{ overflow: 'hidden' }}
+        {open && <motion.div key="b" style={{ overflow: lead ? 'visible' : 'hidden' }}
           initial={instant ? false : { height: 0, opacity: 0 }}
           animate={{ height: 'auto', opacity: 1, transition: { duration: instant ? 0 : 0.24, ease: [0.16, 1, 0.3, 1] } }}
           exit={{ height: 0, opacity: 0, transition: { duration: instant ? 0 : 0.15, ease: [0.7, 0, 0.84, 0] } }}>
@@ -147,38 +169,45 @@ export function Workspace() {
   if (!inc) return null
   const ti = tierOf(inc, S)
   const seg = segById[inc.segId]
+  const others = queueOf(S).filter(x => x.inc.id !== inc.id)
+  const urgent = others.filter(x => x.tier === 'act')
+  // current step first, then steps opened early, then what is settled, then the record. DOM order matches reading order.
+  const rank = (id: Sec) => id === lead ? 0 : id === 'timeline' ? 3 : doneFor(id, inc) ? 2 : 1
+  const BODY: Record<Sec, (p: { inc: Incident; lead: boolean }) => ReactNode> = { verify: VerifySection, assess: AssessSection, response: ResponseSection, clear: ClearSection, close: CloseSection, timeline: TimelineSection }
+  const order = ([...STEPS.map(x => x.id), 'timeline'] as Sec[]).map((id, i) => ({ id, i })).sort((a, b) => rank(a.id) - rank(b.id) || a.i - b.i)
   return (
-    <motion.div className="ws" role="region" aria-label={`Incident workspace ${inc.id}`} key="ws"
-      initial={kbd ? false : { opacity: 0, transform: 'translateX(24px)' }} animate={{ opacity: 1, transform: 'translateX(0px)' }} transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}>
-      {U.tabs.length > 1 && <div className="ws-tabs" role="tablist" aria-label="Pinned incidents">
-        {U.tabs.map(t => <div key={t} style={{ display: 'flex' }}>
-          <button className="ws-tab" role="tab" aria-selected={t === inc.id} onClick={() => openIncident(t)}><TierGlyph tier={tierOf(S.incidents[t], S).tier} size={10} />{t}</button>
-          <button className="ws-tab" style={{ paddingLeft: 0 }} aria-label={`Unpin ${t}`} onClick={() => closeIncident(t)}><span className="x"><Icon.x /></span></button>
-        </div>)}
-      </div>}
+    <motion.div className="ws" role="region" aria-label={`Incident ${inc.id}`} key="ws"
+      initial={kbd ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}>
+      <div className="ws-top">
+        <button className="btn ghost sm" onClick={() => closeIncident()} title="Back (Esc)"><span className="chev back"><Icon.chev /></span>Back</button>
+        {/* An open incident must never hide a more urgent one. */}
+        {urgent.length > 0 && <button className="ws-other" onClick={() => openIncident(urgent[0].inc.id)}>
+          <TierGlyph tier="act" size={14} /><span>{urgent.length === 1 ? 'Also needs you: ' : `${urgent.length} others need you: `}{urgent[0].inc.title}</span>
+        </button>}
+      </div>
       <header className="ws-head">
-        <div className="meta">
-          <motion.span layoutId={kbd ? undefined : `id-${inc.id}`} className="num muted" transition={{ type: 'spring', damping: 25, stiffness: 300 }}>{inc.id}</motion.span>
-          <span className="muted">· {seg.corridor}</span>
-          <span className="spacer" style={{ flex: 1 }} />
-          <button className="btn ghost sm" onClick={() => closeIncident()} aria-label="Close incident" title="Close (Esc)"><Icon.x /></button>
-        </div>
-        <motion.h1 layoutId={kbd ? undefined : `title-${inc.id}`} transition={{ type: 'spring', damping: 25, stiffness: 300 }}>{inc.title}</motion.h1>
-        <div className="meta">
-          <StateChip state={inc.state} />
-          {ti.tier === 'act' && <span className="chip act"><TierGlyph tier="act" size={10} />{ti.reasons[0]}</span>}
-          {inc.severity && <span className={`chip sev-${inc.severity}`}>{inc.severity}</span>}
-        </div>
-        {inc.state === 'Merged' && <p className="small muted" style={{ marginTop: 8 }}>Merged into {inc.mergedInto}.</p>}
+        <h1 className="statement" aria-live="polite">
+          <motion.span className="st-what" layoutId={kbd ? undefined : `title-${inc.id}`} transition={{ type: 'spring', damping: 25, stiffness: 300 }}>{inc.title}.</motion.span>{' '}
+          <motion.b key={questionFor(inc, lead, S)} initial={kbd ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2 }}>{questionFor(inc, lead, S)}</motion.b>
+        </h1>
+        {ti.tier === 'act' && !(lead === 'response' && inc.assignments.some(a => !a.released && assignmentOverdue(a, S))) && <p className="ws-why"><TierGlyph tier="act" size={14} />{ti.reasons[0]}</p>}
+        <ol className="steps" aria-label="Steps">
+          {STEPS.map(st => {
+            const done = doneFor(st.id, inc), now = st.id === lead, open = !!U.expanded[inc.id]?.[st.id]
+            return <li key={st.id} className={now ? 'is-now' : done ? 'is-done' : ''}>
+              <button aria-current={now ? 'step' : undefined} aria-expanded={now ? undefined : open} disabled={now}
+                title={now ? undefined : `${open ? 'Hide' : 'Show'} ${st.label}`}
+                onClick={() => { setUI(u => ({ expanded: { ...u.expanded, [inc.id]: { ...u.expanded[inc.id], [st.id]: !open } } })); if (!open) setTimeout(() => document.getElementById(`sec-${st.id}`)?.scrollIntoView({ block: 'nearest' }), 60) }}>
+                {st.label}{done && <span className="sr-only">, done</span>}
+              </button>
+            </li>
+          })}
+        </ol>
       </header>
       <div className="ws-body" key={inc.id}>
-        {S.role === 'liaison' && <p className="small muted" style={{ padding: '0 4px' }}>{S.liaisonAgency} liaison: you can add notes and dispatch {S.liaisonAgency} units.</p>}
-        <VerifySection inc={inc} lead={lead === 'verify'} />
-        <AssessSection inc={inc} lead={lead === 'assess'} />
-        <ResponseSection inc={inc} lead={lead === 'response'} />
-        <ClearSection inc={inc} lead={lead === 'clear'} />
-        <CloseSection inc={inc} lead={lead === 'close'} />
-        <TimelineSection inc={inc} lead={lead === 'timeline'} />
+        {S.role === 'liaison' && <p className="small muted">{S.liaisonAgency} liaison: you can add notes and dispatch {S.liaisonAgency} units.</p>}
+        {order.map(({ id }) => { const C = BODY[id]; return <C key={id} inc={inc} lead={id === lead} /> })}
+        <p className="ws-meta num">{inc.id} · {seg.corridor}{inc.severity ? ` · ${inc.severity}` : ''} · {inc.state} · open {fmtAge((inc.closedAt ?? S.now) - inc.createdAt)}</p>
       </div>
       <NotesDock inc={inc} />
     </motion.div>
@@ -195,7 +224,7 @@ function VerifySection({ inc, lead }: { inc: Incident; lead: boolean }) {
   const basisOpts = [
     ...(inc.cameraId && camViewed ? [{ label: `Camera ${inc.cameraId}`, full: `Camera ${inc.cameraId}` }] : []),
     ...(indep >= 2 ? [{ label: `${indep} independent sources`, full: `${indep} independent sources (${[...new Set(inc.sources.map(s => E.SOURCE_LABEL[s.type].toLowerCase()))].join(', ')})` }] : []),
-    ...(officer ? [{ label: `Officer ${officer.channel.split(' ')[0]}`, full: `Officer report (${officer.channel.split(' ')[0]})` }] : []),
+    ...(officer && indep < 2 ? [{ label: `Officer ${officer.channel.split(' ')[0]}`, full: `Officer report (${officer.channel.split(' ')[0]})` }] : []),
   ]
   const [override, setOverride] = useState<string | null>(null)
   const [reason, setReason] = useState('')
@@ -220,17 +249,12 @@ function VerifySection({ inc, lead }: { inc: Incident; lead: boolean }) {
           <Age ms={S.now - s.receivedAt} />
         </div>
       ))}
-      {!isTerminal(inc) && <AIRead inc={inc} canApply={S.role !== 'liaison'} />}
       {inc.cameraId ? <CameraView inc={inc} onViewed={() => setCamViewed(true)} /> : !ro && <p className="small muted" style={{ marginTop: 6 }}>No camera on this segment.</p>}
+      {!isTerminal(inc) && <AIRead inc={inc} canApply={S.role !== 'liaison'} />}
 
       {!ro && <>
         <div className="actions">
-          {basisOpts.map((b, i) => <Cmd key={b.full} id={i === 0 ? 'confirm-basis' : undefined} inc={inc} prefix="Confirm" kind={i === 0 ? 'primary' : ''} k={i === 0 ? 'V' : undefined} onClick={() => E.confirmIncident(inc.id, b.full)}><Icon.check /> Confirm · {b.label}</Cmd>)}
-          {basisOpts.length === 0 && <span className="small muted">Waiting for the camera or a second report…</span>}
-          <span className="spacer" style={{ flex: 1 }} />
-          <button className="btn ghost sm" id={basisOpts.length ? undefined : 'confirm-basis'} onClick={() => setOverride(override === null ? '' : null)}>Override</button>
-          <button className="btn ghost sm" aria-expanded={alt} onClick={() => setAlt(!alt)}>Dismiss or merge</button>
-        </div>
+          {(override !== null || alt || likely) && <div className="answer-form">
         {override !== null && <div className="inline-form">
           <input type="text" autoFocus value={override} onChange={e => setOverride(e.target.value)} placeholder="Reason for confirming without a source" />
           <Cmd inc={inc} prefix="Confirm" kind="primary" disabled={!override.trim()} onClick={() => E.confirmIncident(inc.id, '', override.trim())}>Confirm</Cmd>
@@ -249,6 +273,14 @@ function VerifySection({ inc, lead }: { inc: Incident; lead: boolean }) {
             <Cmd inc={inc} prefix="Merge" disabled={!mergeTo} onClick={() => E.mergeIncident(inc.id, mergeTo)}>Merge</Cmd>
           </div>
         </>}
+          </div>}
+          {/* The question gets one yes and one no. The yes always says what it rests on. */}
+          {basisOpts.length > 0
+            ? <Cmd id="confirm-basis" inc={inc} prefix="Confirm" kind="primary" k="V" onClick={() => E.confirmIncident(inc.id, basisOpts.map(b => b.full).join(' and '))}>Yes, confirm it</Cmd>
+            : <button className="btn" id="confirm-basis" aria-expanded={override !== null} onClick={() => setOverride(override === null ? '' : null)}>Confirm without a source</button>}
+          <button className="btn" aria-expanded={alt} onClick={() => setAlt(!alt)}>No, or a duplicate</button>
+          <span className="basis">{basisOpts.length ? <>Based on {basisOpts.map(b => b.label[0].toLowerCase() + b.label.slice(1)).join(' and ')}</> : 'Look at the camera, or wait for a second report'}</span>
+        </div>
       </>}
       <Pendings inc={inc} prefixes={['Start verification', 'Confirm', 'Dismiss', 'Merge']} />
     </Section>
@@ -267,11 +299,18 @@ function CameraView({ inc, onViewed }: { inc: Incident; onViewed: () => void }) 
     const t = setTimeout(() => { if (E.getState().degraded.link) setFailed(true); else setUI(u => ({ cameraCache: { ...u.cameraCache, [cam.id]: E.getState().now } })) }, 650)
     return () => clearTimeout(t)
   }, [fetched, cam.id])
-  useEffect(() => { if (fetched) onViewed() }, [fetched])
+  // The camera only counts as a source once the frame has really been on screen, clear of the pinned buttons.
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!fetched || !box.current) return
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) onViewed() }, { threshold: 0.6, rootMargin: '0px 0px -96px 0px' })
+    io.observe(box.current)
+    return () => io.disconnect()
+  }, [fetched])
   const age = fetched ? S.now - fetched : 0
   const refresh = () => { setFailed(false); setUI(u => { const c = { ...u.cameraCache }; delete c[cam.id]; return { cameraCache: c } }) }
   return (
-    <div style={{ marginTop: 10 }}>
+    <div ref={box} style={{ marginTop: 10 }}>
       {cam.status !== 'ok' ? <div className="cam" style={{ display: 'grid', placeItems: 'center' }}><span className="small" style={{ color: '#ccc' }}>{cam.id} offline</span></div>
         : failed ? <div className="inline-err"><Icon.alert /><span className="grow">Frame didn't load.</span><button className="btn sm" onClick={refresh}>Retry</button></div>
         : !fetched ? <div className="cam skel" aria-label="Loading camera frame" />
@@ -311,14 +350,10 @@ function AssessSection({ inc, lead }: { inc: Incident; lead: boolean }) {
   const ro = S.role === 'liaison' || isTerminal(inc)
   const imp = impactOf(inc, S)
   const why = sug.factors.filter(f => f.on).map(f => f.label.replace(/ \(.*\)/, '').toLowerCase())
-  const summary = inc.severity ? `${inc.severity} · ${inc.lanesBlocked ?? '?'} of ${seg.lanes} lanes blocked` : `Suggested ${sug.level}`
+  const summary = inc.severity ? `${inc.severity} · ${inc.lanesBlocked == null ? 'lanes blocked not recorded' : `${inc.lanesBlocked} of ${seg.lanes} lanes blocked`}` : `Suggested ${sug.level}`
   return (
     <Section id="assess" inc={inc} title="Assess" summary={summary} lead={lead}>
-      {!ro && <div className="sevpick" role="group" aria-label="Severity">
-        {(['Minor', 'Major', 'Critical'] as Severity[]).map((s, lv) => <Cmd key={s} inc={inc} prefix="Set severity" kind={inc.severity === s || (!inc.severity && s === sug.level) ? 'primary' : ''} onClick={() => E.setSeverity(inc.id, s, sug.level)}><span className="lvl" aria-hidden>{[0, 1, 2].map(i => <i key={i} className={i <= lv ? 'on' : ''} />)}</span>{s}{s === sug.level && !inc.severity ? ' · suggested' : ''}</Cmd>)}
-      </div>}
-      {why.length > 0 && <p className="small muted" style={{ marginTop: 6 }}>Suggested {sug.level} because: {why.join(', ')}.</p>}
-      <dl className="kv" style={{ marginTop: 12 }}>
+      <dl className="kv">
         <dt>Lanes blocked</dt><dd>{ro ? `${inc.lanesBlocked ?? '?'} of ${seg.lanes}` : <div className="seg">{Array.from({ length: seg.lanes + 1 }, (_, n) => <button key={n} aria-pressed={inc.lanesBlocked === n} onClick={() => E.setLanes(inc.id, n)}>{n}</button>)}</div>}</dd>
         <dt>Hazards</dt><dd><div className="hz">
           {(['injuries', 'tanker', 'hazmat', 'secondary'] as const).map(h => <button key={h} className="btn sm" aria-pressed={inc.hazards[h]} disabled={ro} onClick={() => E.toggleHazard(inc.id, h)}>{({ injuries: 'Injuries', tanker: 'Tanker', hazmat: 'Hazardous load', secondary: 'Secondary risk' })[h]}</button>)}
@@ -326,6 +361,10 @@ function AssessSection({ inc, lead }: { inc: Incident; lead: boolean }) {
         <dt>Lead agency</dt><dd>{ro ? inc.leadAgency : <select value={inc.leadAgency} onChange={e => E.setLead(inc.id, e.target.value as AgencyId)} style={{ width: 'auto' }}>{(Object.keys(AGENCIES) as AgencyId[]).filter(a => a !== 'PRIVATE').map(a => <option key={a} value={a}>{AGENCIES[a].short}</option>)}</select>}</dd>
         <dt>Est. delay</dt><dd className="num">{imp.totalDelay} min</dd>
       </dl>
+      {!ro && <div className="sevpick" role="group" aria-label="Severity">
+        {(['Minor', 'Major', 'Critical'] as Severity[]).map((s, lv) => <Cmd key={s} inc={inc} prefix="Set severity" kind={inc.severity === s || (!inc.severity && s === sug.level) ? 'primary' : ''} onClick={() => E.setSeverity(inc.id, s, sug.level)}><span className="lvl" aria-hidden>{[0, 1, 2].map(i => <i key={i} className={i <= lv ? 'on' : ''} />)}</span>{s}{s === sug.level && !inc.severity ? ' · suggested' : ''}</Cmd>)}
+      </div>}
+      {why.length > 0 && <p className="small muted" style={{ marginTop: 8 }}>Suggested {sug.level} because: {why.join(', ')}.</p>}
       <Pendings inc={inc} prefixes={['Set severity', 'Record lanes', 'Update hazard', 'Set lead']} />
     </Section>
   )
@@ -350,8 +389,8 @@ function ResponseSection({ inc, lead }: { inc: Incident; lead: boolean }) {
   return (
     <Section id="response" inc={inc} title="Respond" summary={summary} lead={lead}>
       {!ro && <RecommendedTeam inc={inc} want={want} suggested={suggested} canDispatch={canDispatch} playbook={!inc.playbookId ? pbs[0] : undefined} />}
-      {active.map(a => <AssignmentRow key={a.id} inc={inc} asId={a.id} />)}
-      {!ro && <button className="btn ghost sm" aria-expanded={showAll} onClick={() => setShowAll(!showAll)} style={{ marginTop: 4 }}><span className={`chev ${showAll ? 'open' : ''}`}><Icon.chev /></span>Add another unit</button>}
+      {[...active].sort((a, b) => Number(overdue.includes(b)) - Number(overdue.includes(a))).map(a => <AssignmentRow key={a.id} inc={inc} asId={a.id} />)}
+      {!ro && <button className="btn ghost sm" aria-expanded={showAll} onClick={() => setShowAll(!showAll)} style={{ margin: '6px 0 0 -12px' }}><span className={`chev ${showAll ? 'open' : ''}`}><Icon.chev /></span>Add another unit</button>}
       {!ro && showAll && <table className="t" style={{ marginTop: 4 }}><tbody>
         {suggested.flatMap(g => g.units.map(({ u, eta }) => (
           <tr key={u.id}>
@@ -361,7 +400,7 @@ function ResponseSection({ inc, lead }: { inc: Incident; lead: boolean }) {
           </tr>
         )))}
       </tbody></table>}
-      <Pendings inc={inc} prefixes={['Dispatch', 'Activate playbook']} />
+      <Pendings inc={inc} prefixes={['Dispatch', 'Replace', 'Activate playbook']} />
     </Section>
   )
 }
@@ -373,6 +412,7 @@ function AssignmentRow({ inc, asId }: { inc: Incident; asId: string }) {
   const l = lastConf(a)
   const od = !a.released && assignmentOverdue(a, S)
   const idx = UNIT_FLOW.indexOf(l.state)
+  const next = od ? Object.values(S.units).filter(x => x.type === u.type && x.state === 'Available' && (S.role !== 'liaison' || x.agency === S.liaisonAgency)).map(x => ({ x, eta: E.etaSec(x, inc) })).sort((p, q) => p.eta - q.eta)[0] : undefined
   return (
     <div className={`asg ${od ? 'overdue' : ''}`}>
       <div className="top">
@@ -382,7 +422,10 @@ function AssignmentRow({ inc, asId }: { inc: Incident; asId: string }) {
         <span className="small muted num">{l.channel} · {fmtAge(S.now - l.at)}</span>
       </div>
       <div className="ustep" aria-hidden>{UNIT_FLOW.map((st, i) => <span key={st} className={i < idx ? 'done' : i === idx ? 'cur' : i === idx + 1 ? 'wait' : ''} />)}</div>
-      {od && <div className="small" style={{ color: 'var(--act-ink)' }}>No acknowledgement after {S.thresholds.ackSec} s. Call or reassign.</div>}
+      {od && <div className="asg-act">
+        <span>{next ? `Call ${u.callsign} by ${u.ackChannel}, or send ${next.x.callsign} instead, ~${Math.max(1, Math.round(next.eta / 60))} min away.` : `Call ${u.callsign} by ${u.ackChannel}. No other ${u.type} unit is free.`}</span>
+        {next && <Cmd inc={inc} prefix={`Replace ${u.id}`} kind="primary" onClick={() => E.replaceUnit(inc.id, a.id, next.x.id)}>Send {next.x.callsign}</Cmd>}
+      </div>}
     </div>
   )
 }
@@ -726,12 +769,12 @@ function AIRead({ inc, canApply }: { inc: Incident; canApply: boolean }) {
         <AIBadge mode={entry.res.mode} kind="read" />
         <span className="small muted">Read of {inc.sources.length} report{inc.sources.length > 1 ? 's' : ''}</span>
         <span className="spacer" style={{ flex: 1 }} />
-        {canApply && (entry.applied ? <span className="small" style={{ color: 'var(--ok-ink)' }}><Icon.check /> Applied</span>
+        {canApply && (entry.applied ? <span className="small" style={{ color: 'var(--text)' }}><Icon.check /> Applied</span>
           : pending && <button className="btn sm" onClick={apply}>Apply to Assess</button>)}
       </div>
       {tags.length ? <div className="ai-tags">{tags.map(t => <span key={t.k} className="ai-tag" tabIndex={0} title={quote(t.field) || undefined}>{t.label}</span>)}</div>
         : <p className="small muted" style={{ marginTop: 6 }}>Nothing specific enough to suggest yet.</p>}
-      {seg && r.segId !== inc.segId && <p className="small" style={{ marginTop: 6, color: 'var(--watch)' }}>Reports point to {seg.name}; the incident is placed on {segById[inc.segId].name}.</p>}
+      {seg && r.segId !== inc.segId && <p className="small" style={{ marginTop: 6, color: 'var(--text)' }}>Reports point to {seg.name}; the incident is placed on {segById[inc.segId].name}.</p>}
     </motion.div>
   )
 }
@@ -773,7 +816,7 @@ function NotesDock({ inc }: { inc: Incident }) {
     <div className="notes-dock">
       <AnimatePresence initial={false} mode="popLayout">
         {open ? (
-          <motion.div key="card" layoutId={`notes-${inc.id}`} className="note-card" style={{ borderRadius: 16 }} transition={morph} role="dialog" aria-label={`Notes on ${inc.id}`}
+          <motion.div key="card" layoutId={`notes-${inc.id}`} className="note-card" style={{ borderRadius: 14 }} transition={morph} role="dialog" aria-label={`Notes on ${inc.id}`}
             onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } }}>
             <motion.div className="note-inner" initial={instant ? false : { opacity: 0 }} animate={{ opacity: 1, transition: { delay: instant ? 0 : 0.08, duration: 0.15 } }} exit={{ opacity: 0, transition: { duration: 0.08 } }}>
               <div className="note-head">

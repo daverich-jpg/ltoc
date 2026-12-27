@@ -42,13 +42,17 @@ const OURS = Array.from(new Set(NODES.flatMap(n => [n.name, n.name.replace(/^tow
 function mute(map: maplibregl.Map, theme: Theme) {
   for (const l of map.getStyle().layers ?? []) {
     const id = l.id
+    // The operator needs the coast, the districts and our road network. Everything else is texture.
+    if (/railway|rail_|boundary|landcover|landuse|park|wood|building|aeroway|ferry|waterway_line_label|water_name|label_other|highway-name|highway_name|road_oneway/i.test(id)) { map.setLayoutProperty(id, 'visibility', 'none'); continue }
+    if (l.type === 'background') map.setPaintProperty(id, 'background-color', theme === 'dark' ? '#161a17' : '#f6f7f5')
+    if (l.type === 'fill' && /water/i.test(id)) map.setPaintProperty(id, 'fill-color', theme === 'dark' ? '#1f282b' : '#e1e8ea')
     // POIs, shields and house numbers compete with incident glyphs
     if (l.type === 'symbol' && /poi|shield|housenumber|aerialway|transit|airport/i.test(id)) { map.setLayoutProperty(id, 'visibility', 'none'); continue }
     if (l.type === 'symbol' && /^(label_|place_)(other|village|town|city|suburb)/.test(id) && 'filter' in l) {
       map.setFilter(id, ['all', l.filter as maplibregl.FilterSpecification, ['!', ['in', ['get', 'name'], ['literal', OURS]]]] as maplibregl.FilterSpecification)
     }
     if (l.type === 'symbol') { map.setPaintProperty(id, 'text-opacity', /place|label_city|label_town/i.test(id) ? 0.55 : 0.7) }
-    if (l.type === 'line' && /road|highway|bridge|tunnel/i.test(id)) map.setPaintProperty(id, 'line-opacity', theme === 'dark' ? 0.75 : 0.9)
+    if (l.type === 'line' && /road|highway|bridge|tunnel/i.test(id)) map.setPaintProperty(id, 'line-opacity', theme === 'dark' ? 0.4 : 0.75)
   }
 }
 

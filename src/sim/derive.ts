@@ -56,7 +56,7 @@ export function escalation(inc: Incident, S: State): string | null {
   return null
 }
 
-export const TIER_LABEL: Record<Tier, string> = { act: 'Act now', watch: 'Watch', ambient: 'Ambient', none: 'Resolved' }
+export const TIER_LABEL: Record<Tier, string> = { act: 'Act now', watch: 'Watch', ambient: 'Background', none: 'Resolved' }
 
 export interface SevSuggestion { level: Severity; score: number; factors: { label: string; pts: number; on: boolean }[] }
 export function severitySuggestion(inc: Incident): SevSuggestion {
